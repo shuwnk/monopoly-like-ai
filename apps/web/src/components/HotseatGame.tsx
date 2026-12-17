@@ -32,6 +32,9 @@ export function HotseatGame({ onLeave, vsAI = false }: { onLeave: () => void; vs
   const inJail = !!active?.inJail;
   const canPayFine = inJail && state.phase === "AWAITING_ROLL" && active!.money >= state.tunables.jail.fine;
 
+  const price = active ? state.board[active.position]?.property?.price : undefined;
+  const canBuy = state.phase === "AWAITING_BUY_DECISION" && price !== undefined && active!.money >= price;
+
   // start the right kind of game when this screen mounts or the mode changes
   const started = useRef(false);
   useEffect(() => {
@@ -120,14 +123,11 @@ export function HotseatGame({ onLeave, vsAI = false }: { onLeave: () => void; vs
         <button disabled={over || aiTurn || !canPayFine} onClick={() => dispatch({ type: "PAY_JAIL_FINE" })}>
           Pay fine (R${state.tunables.jail.fine})
         </button>
-        <button disabled={over || aiTurn || state.phase !== "AWAITING_BUY_DECISION"} onClick={() => dispatch({ type: "BUY_PROPERTY" })}>
+        <button disabled={over || aiTurn || !canBuy} onClick={() => dispatch({ type: "BUY_PROPERTY" })}>
           Buy
         </button>
         <button disabled={over || aiTurn || state.phase !== "AWAITING_BUY_DECISION"} onClick={() => dispatch({ type: "DECLINE_BUY" })}>
           Decline
-        </button>
-        <button disabled={over || aiTurn} onClick={() => dispatch({ type: "END_TURN" })}>
-          End turn
         </button>
         {!aiTurn && state.phase === "AWAITING_ROLL" && active && sellTargets(state, active.id).size > 0 && (
           <button onClick={() => setSellMode((v) => !v)}>{sellMode ? "Done selling" : "Sell property"}</button>
