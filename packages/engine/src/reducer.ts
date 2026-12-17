@@ -46,7 +46,8 @@ export function reduce(state: GameState, action: GameAction): ReducerResult<Game
         : resolveRentShowdown(state, action.result);
 
     case "END_TURN":
-      return endTurn(state);
+      // anywhere else this would walk away from a roll, a rent duel or a debt
+      return state.phase === "TURN_END" ? endTurn(state) : done(state);
 
     case "END_ON_TIME":
       return endOnTime(state);

@@ -450,6 +450,26 @@ describe("bankruptcy cleanup across paths", () => {
   });
 });
 
+describe("ending a turn", () => {
+  it("is refused while the turn still has something to settle", () => {
+    const owing: GameState = { ...newGame(1), phase: "AWAITING_DEBT_PAYMENT", pendingDebt: { amount: 50_000, creditorIdx: 1 } };
+    const open: GameState[] = [
+      newGame(1), // hasn't rolled
+      rentState(), // in a rent duel
+      owing,
+      { ...newGame(1), phase: "AWAITING_BUY_DECISION" },
+      { ...newGame(1), phase: "GAME_OVER" },
+    ];
+    for (const s of open) expect(reduce(s, { type: "END_TURN" })).toEqual({ state: s, events: [] });
+  });
+
+  it("passes the turn once it is over", () => {
+    const after = reduce({ ...newGame(1), phase: "TURN_END" }, { type: "END_TURN" }).state;
+    expect(after.activePlayerIndex).toBe(1);
+    expect(after.phase).toBe("AWAITING_ROLL");
+  });
+});
+
 describe("round cap", () => {
   it("force-ends on net worth (property value counts) when the cap is hit", () => {
     let s = newGame(1, { roundCap: 2 });
