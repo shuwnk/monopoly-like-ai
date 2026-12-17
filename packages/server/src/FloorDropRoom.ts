@@ -4,7 +4,6 @@ import {
   FDClient,
   FDServer,
   sanitizeLook,
-  type FDInput,
   type FDLobby,
   type FDOver,
   type FDStart,
@@ -12,6 +11,7 @@ import {
   type PlayerLook,
 } from "@party-monopoly/types";
 import { FloorDropSim } from "./FloorDropSim.js";
+import { parseMove } from "./validate.js";
 
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 8;
@@ -32,13 +32,20 @@ export class FloorDropRoom extends Room {
   override onCreate(options: { maxPlayers?: number } | undefined): void {
     const p = Number(options?.maxPlayers);
     this.maxClients = Number.isFinite(p) ? Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, Math.round(p))) : BOT_FILL_TARGET;
-    this.onMessage(FDClient.input, (client, msg: FDInput) => {
+    this.onMessage(FDClient.input, (client, raw: unknown) => {
       const id = this.seats.get(client.sessionId);
-      if (id !== undefined) this.sim?.setInput(id, msg.dx, msg.dy);
+      const move = parseMove(raw);
+      if (id !== undefined && move) this.sim?.setInput(id, move.dx, move.dy);
     });
     this.onMessage(FDClient.begin, (client) => {
       if (!this.started && this.seats.get(client.sessionId) === 0 && this.seats.size >= 1) this.startGame();
     });
+  }
+
+  // see GameRoom: an exception that escapes a room ends every game on the server
+  override onUncaughtException(err: Error, method: string): void {
+    console.error(`[floordrop ${this.roomId}] ERROR in ${method}:`, err.cause ?? err);
+    if (method === "setSimulationInterval") void this.disconnect();
   }
 
   override onJoin(client: Client, options?: PlayerIdentity): void {
