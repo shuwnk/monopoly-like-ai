@@ -1,5 +1,6 @@
 import type { GameState } from "@party-monopoly/engine";
-import type { ClientActionType, PlayerId } from "@party-monopoly/types";
+import type { ReflexInput } from "@party-monopoly/minigame-harness";
+import type { ClientAction, ClientActionType, FDInput, PlayerId } from "@party-monopoly/types";
 
 // Pure gatekeeper: is this player allowed to send this action right now? The
 // reducer is the source of truth for what an action *does*, but it silently
@@ -39,4 +40,49 @@ export function isLegalAction(state: GameState, playerId: PlayerId, action: Clie
     case "SELECT_AIRPORT_TILE":
       return state.phase === "AWAITING_AIRPORT";
   }
+}
+
+// Client messages arrive as whatever was put on the socket; the message types only
+// describe what our own client sends. Each parser returns null for anything else.
+
+// a Record so that adding a ClientActionType without listing it here fails to compile
+const ACTION_TYPES: Record<ClientActionType, true> = {
+  ROLL_DICE: true,
+  BUY_PROPERTY: true,
+  DECLINE_BUY: true,
+  PAY_JAIL_FINE: true,
+  END_TURN: true,
+  DECLARE_BANKRUPT: true,
+  BUILD_HOUSE: true,
+  DECLINE_BUILD: true,
+  SELL_TILE: true,
+  AUTO_SELL: true,
+  SELECT_WORLD_CUP_TILE: true,
+  SELECT_AIRPORT_TILE: true,
+};
+
+function fields(raw: unknown): Record<string, unknown> {
+  return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+}
+
+export function parseAction(raw: unknown): ClientAction | null {
+  const { type, squareId } = fields(fields(raw).action);
+  if (typeof type !== "string" || !Object.hasOwn(ACTION_TYPES, type)) return null;
+  const known = type as ClientActionType;
+  if (squareId === undefined || squareId === null) return { type: known };
+  return Number.isInteger(squareId) ? { type: known, squareId: squareId as number } : null;
+}
+
+export function parseTap(raw: unknown): ReflexInput | null {
+  const { reactionMs, falseStart } = fields(raw);
+  if (typeof falseStart !== "boolean") return null;
+  if (reactionMs !== null && !Number.isFinite(reactionMs)) return null;
+  return { reactionMs: reactionMs as number | null, falseStart };
+}
+
+// Direction only. A NaN let through here would stick to the fighter's position.
+export function parseMove(raw: unknown): FDInput | null {
+  const { dx, dy } = fields(raw);
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  return { dx: Math.sign(dx as number), dy: Math.sign(dy as number) };
 }
