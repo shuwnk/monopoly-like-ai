@@ -1,5 +1,4 @@
 import type { GameState } from "@party-monopoly/engine";
-import type { ReflexInput } from "@party-monopoly/minigame-harness";
 import type { ClientAction, ClientActionType, FDInput, PlayerId } from "@party-monopoly/types";
 
 // Pure gatekeeper: is this player allowed to send this action right now? The
@@ -71,13 +70,6 @@ export function parseAction(raw: unknown): ClientAction | null {
   const known = type as ClientActionType;
   if (squareId === undefined || squareId === null) return { type: known };
   return Number.isInteger(squareId) ? { type: known, squareId: squareId as number } : null;
-}
-
-export function parseTap(raw: unknown): ReflexInput | null {
-  const { reactionMs, falseStart } = fields(raw);
-  if (typeof falseStart !== "boolean") return null;
-  if (reactionMs !== null && !Number.isFinite(reactionMs)) return null;
-  return { reactionMs: reactionMs as number | null, falseStart };
 }
 
 // Direction only. A NaN let through here would stick to the fighter's position.

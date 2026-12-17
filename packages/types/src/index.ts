@@ -1,3 +1,4 @@
+export * from "./arenaduel.js";
 export * from "./floordrop.js";
 export * from "./ids.js";
 export * from "./look.js";

@@ -1,16 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInitialState, type GameState } from "@party-monopoly/engine";
-import { asMinigameId, asPlayerId, FDServer, S2C } from "@party-monopoly/types";
+import { ADClient, ADServer, asMinigameId, asPlayerId, FDServer, S2C, type ADStart } from "@party-monopoly/types";
+import type { ArenaDuelSim } from "../ArenaDuelSim.js";
 import { GameRoom } from "../GameRoom.js";
 
 // GameRoom driven directly, without sockets: two seated fake clients that record
 // what they're sent. The private fields are reached through this view of the room.
+interface FakeClient {
+  sessionId: string;
+  send: (type: string, message: unknown) => void;
+}
+
 interface RoomInternals {
   game: GameState | null;
   seats: Map<string, ReturnType<typeof asPlayerId>>;
   started: boolean;
-  partySim: unknown;
-  clients: unknown[];
+  partySim: { fighters: { isBot: boolean }[] } | null;
+  duelSim: ArenaDuelSim | null;
+  clients: FakeClient[];
+  onMessageHandlers: Record<string, { callback: (client: FakeClient, message: unknown) => void }>;
+  sendSnapshot(client: FakeClient): void;
   startShowdown(): void;
   clearTimers(): void;
   forfeit(seat: ReturnType<typeof asPlayerId>): void;
@@ -55,7 +64,7 @@ function rentDuelState(round: number): GameState {
     phase: "RENT_SHOWDOWN",
     lastRoll: [1, 2],
     pendingMinigame: {
-      minigameId: asMinigameId("reflex-tap"),
+      minigameId: asMinigameId("rent-duel"),
       participants: [
         { playerId: P1, isAI: false },
         { playerId: P0, isAI: false },
@@ -76,7 +85,7 @@ describe("a rent duel resolving", () => {
     vi.restoreAllMocks();
   });
 
-  // run the duel to its result; nobody taps, so it ends on the tap timeout
+  // run the duel to its result
   function playDuel(view: RoomInternals) {
     view.startShowdown();
     for (let i = 0; i < 300 && view.game?.phase === "RENT_SHOWDOWN"; i++) vi.advanceTimersByTime(100);
@@ -133,4 +142,118 @@ describe("a rent duel resolving", () => {
     expect(view.partySim).toBeNull();
     view.clearTimers();
   });
+});
+
+describe("leaving and returning during a minigame", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  // drop client "b" the way a closed socket does, and hand back the switch that
+  // either reconnects them or lets their window run out
+  function drop(room: GameRoom, view: RoomInternals) {
+    const client = view.clients.find((c) => c.sessionId === "b")!;
+    let back!: (c: unknown) => void;
+    let expire!: () => void;
+    vi.spyOn(room, "allowReconnection").mockReturnValue(
+      new Promise((resolve, reject) => {
+        back = resolve;
+        expire = () => reject(new Error("window over"));
+      }) as never,
+    );
+    view.clients.splice(view.clients.indexOf(client), 1);
+    const left = room.onLeave(client as never, false);
+    return {
+      expire: async () => {
+        expire();
+        await left;
+      },
+      reconnect: async () => {
+        view.clients.push(client);
+        back(client);
+        await left;
+        return client;
+      },
+    };
+  }
+
+  it("bots a dropped duellist and gives the fighter back on return", async () => {
+    const { room, view, sent } = seatedRoom();
+    view.game = rentDuelState(0);
+    view.startShowdown();
+    const input = (dx: number) => view.onMessageHandlers[ADClient.input]!.callback(view.clients.find((c) => c.sessionId === "b")!, { dx, dy: 0 });
+    room.onCreate(undefined); // registers the message handlers
+    input(1);
+    const payer = view.duelSim!.sides[0]; // "b" holds p1, who landed on p0's property
+    expect(payer).toMatchObject({ isBot: false, input: { dx: 1 } });
+
+    const conn = drop(room, view);
+    expect(payer.isBot).toBe(true);
+
+    const client = await conn.reconnect();
+    expect(payer).toMatchObject({ isBot: false, input: { dx: 0, dy: 0 } });
+    sent.length = 0;
+    view.sendSnapshot(client);
+    expect(sent.map((m) => m.type)).toEqual([S2C.state, ADServer.start]);
+    expect((sent[1]!.message as ADStart).you).toBe(0);
+    input(-1);
+    expect(payer.input.dx).toBe(-1);
+    view.clearTimers();
+  });
+
+  it("puts a returning player back into the party round", async () => {
+    const { room, view, sent } = seatedRoom();
+    view.game = rentDuelState(1);
+    playToParty(view);
+    const conn = drop(room, view);
+    expect(view.partySim!.fighters[1]!.isBot).toBe(true);
+
+    const client = await conn.reconnect();
+    expect(view.partySim!.fighters[1]!.isBot).toBe(false);
+    sent.length = 0;
+    view.sendSnapshot(client);
+    expect(sent.map((m) => m.type)).toEqual([S2C.state, FDServer.start]);
+    view.clearTimers();
+  });
+
+  it("starts a party round with a bot for a player who is away", () => {
+    const { room, view } = seatedRoom();
+    view.game = rentDuelState(1);
+    drop(room, view);
+    playToParty(view);
+    expect(view.partySim!.fighters.slice(0, 2).map((f) => f.isBot)).toEqual([false, true]);
+    view.clearTimers();
+  });
+
+  it("forfeits a player whose window runs out mid-duel", async () => {
+    const { room, view } = seatedRoom();
+    view.game = rentDuelState(0);
+    view.startShowdown();
+    await drop(room, view).expire();
+    expect(view.game.phase).toBe("GAME_OVER");
+    expect(view.duelSim).toBeNull();
+    view.clearTimers();
+  });
+
+  it("stops the duel when the clock ends the game", () => {
+    const { view } = seatedRoom();
+    view.game = rentDuelState(0);
+    view.startShowdown();
+    vi.advanceTimersByTime(3000);
+    view.timeUp();
+    expect(view.game.phase).toBe("GAME_OVER");
+    expect(view.duelSim).toBeNull();
+    view.clearTimers();
+  });
+
+  function playToParty(view: RoomInternals) {
+    view.startShowdown();
+    for (let i = 0; i < 400 && !view.partySim; i++) vi.advanceTimersByTime(50);
+    expect(view.partySim).not.toBeNull();
+  }
 });

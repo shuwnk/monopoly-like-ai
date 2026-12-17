@@ -78,8 +78,20 @@ export const PT_BR: Catalog = {
   "Land on your own stall and add a house — up to a hotel, worth {mult}× the bare rent.":
     "Caia na sua própria propriedade e adicione uma casa — até um hotel, que vale {mult}× o aluguel básico.",
   "Rent showdowns.": "Duelos de aluguel.",
-  "Every rent payment is a reflex duel: tap first as the payer and you pay half, tap first as the owner and you collect {mult}×.":
-    "Todo aluguel é um duelo de reflexo: toque primeiro como pagador e paga metade; como dono, recebe {mult}×.",
+  "Every rent payment is a duel: grab more coins than your opponent and, as the payer you pay half, as the owner you collect {mult}×.":
+    "Todo aluguel é um duelo: pegue mais moedas que o adversário — como pagador você paga metade; como dono, recebe {mult}×.",
+  "Rent Showdown": "Duelo de Aluguel",
+  vs: "vs",
+  "grab the most coins": "pegue o máximo de moedas",
+  "You're watching this one.": "Você está assistindo esta.",
+  "You win the duel!": "Você venceu o duelo!",
+  "You lost the duel.": "Você perdeu o duelo.",
+  "{who} wins the duel": "{who} vence o duelo",
+  Restart: "Reiniciar",
+  "Play again": "Jogar de novo",
+  "Start the match over with the same players": "Recomeçar a partida com os mesmos jogadores",
+  "Restart the match for everyone? All progress is lost.": "Reiniciar a partida para todos? Todo o progresso será perdido.",
+  "Waiting for the host to start a new game…": "Esperando o anfitrião começar uma nova partida…",
   "Party rounds.": "Rodadas de festa.",
   "Every {laps} laps everyone drops into a minigame; placement pays out, so skill can drag you back into the race.":
     "A cada {laps} voltas todos caem em um minijogo; a colocação paga, então habilidade te traz de volta para a disputa.",

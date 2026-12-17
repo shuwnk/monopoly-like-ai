@@ -435,7 +435,7 @@ function rentRequest(state: GameState, propertyId: number, ownerId: PlayerId, pa
   const owner = state.players.find((p) => p.id === ownerId)!;
   const baseRent = state.board[propertyId]!.property!.baseRent;
   return {
-    minigameId: asMinigameId("reflex-tap-duel"),
+    minigameId: asMinigameId("rent-duel"),
     // index 0 = lander/payer, index 1 = owner
     participants: [
       { playerId: payer.id, isAI: payer.isAI },

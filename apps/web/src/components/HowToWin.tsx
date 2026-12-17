@@ -70,7 +70,7 @@ export function HowToWin({ tunables = DEFAULT_TUNABLES, onClose }: { tunables?: 
           </li>
           <li>
             <strong>{t("Rent showdowns.")}</strong>{" "}
-            {t("Every rent payment is a reflex duel: tap first as the payer and you pay half, tap first as the owner and you collect {mult}×.", {
+            {t("Every rent payment is a duel: grab more coins than your opponent and, as the payer you pay half, as the owner you collect {mult}×.", {
               mult: String(tunables.rentMultipliers.ownerWin),
             })}
           </li>

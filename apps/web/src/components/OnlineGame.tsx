@@ -8,12 +8,12 @@ import { AvatarThumb } from "./AvatarThumb.js";
 import { IsoBoard } from "./IsoBoard.js";
 import { HowToWin } from "./HowToWin.js";
 import { Hud } from "./Hud.js";
-import { OnlineReflexDuel } from "./OnlineReflexDuel.js";
+import { OnlineArenaDuel } from "./OnlineArenaDuel.js";
 import { OnlinePartyRound } from "./OnlinePartyRound.js";
 import { BuildPrompt, DebtPanel, airportTargets, copaTargets, sellTargets } from "./TurnChoices.js";
 
 export function OnlineGame({ onLeave }: { onLeave: () => void }): JSX.Element {
-  const { status, roomId, state, you, error, showdown, endsAt, lobby, party, looks, startGame, restartGame, sendAction, sendTap, dismissShowdown, disconnect } =
+  const { status, roomId, state, you, error, duel, duelOver, duelSnap, endsAt, lobby, party, looks, startGame, restartGame, sendAction, sendDuelInput, disconnect } =
     useOnlineStore();
   const [sellMode, setSellMode] = useState(false);
   const [rules, setRules] = useState(false);
@@ -46,9 +46,9 @@ export function OnlineGame({ onLeave }: { onLeave: () => void }): JSX.Element {
   const inJail = !!active?.inJail;
   const canPayFine =
     yourTurn && inJail && state.phase === "AWAITING_ROLL" && !!active && active.money >= state.tunables.jail.fine;
-  // the duel view stays up through the result reveal, which outlives the
+  // the duel view stays up through the score reveal, which outlives the
   // RENT_SHOWDOWN phase (the resolved state has already advanced by then)
-  const duelActive = !!showdown;
+  const duelActive = !!duel;
 
   // what the board picks for this turn: fly-to (airport) or sell-tile (debt / sell mode)
   const canAct = !duelActive && yourTurn && !!active;
@@ -175,17 +175,7 @@ export function OnlineGame({ onLeave }: { onLeave: () => void }): JSX.Element {
         </section>
       )}
 
-      {duelActive && showdown && (
-        <OnlineReflexDuel
-          key={"sd-" + showdown.id}
-          signal={showdown}
-          you={you}
-          payerName={state.players.find((p) => p.id === showdown.payerId)?.name ?? "Payer"}
-          ownerName={state.players.find((p) => p.id === showdown.ownerId)?.name ?? "Owner"}
-          onTap={sendTap}
-          onRevealDone={dismissShowdown}
-        />
-      )}
+      {duel && <OnlineArenaDuel start={duel} snap={duelSnap} over={duelOver} onInput={sendDuelInput} />}
 
       <section>
         <IsoBoard state={state} {...(boardPick ?? {})} {...(endsAt !== null ? { endsAt } : {})} />

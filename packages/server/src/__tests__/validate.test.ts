@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createInitialState, reduce, type GameState } from "@party-monopoly/engine";
 import { asPlayerId } from "@party-monopoly/types";
-import { isLegalAction, parseAction, parseMove, parseTap } from "../validate.js";
+import { isLegalAction, parseAction, parseMove } from "../validate.js";
 
 const p0 = asPlayerId("p0");
 const p1 = asPlayerId("p1");
@@ -86,7 +86,6 @@ describe("client message parsing", () => {
     for (const raw of junk) {
       expect(parseAction(raw)).toBeNull();
       expect(parseAction({ action: raw })).toBeNull();
-      expect(parseTap(raw)).toBeNull();
       expect(parseMove(raw)).toBeNull();
     }
   });
@@ -98,13 +97,6 @@ describe("client message parsing", () => {
     expect(parseAction({ action: { type: "BUILD_HOUSE", squareId: "3" } })).toBeNull();
     expect(parseAction({ action: { type: "SUBMIT_MINIGAME_RESULT" } })).toBeNull();
     expect(parseAction({ action: { type: "toString" } })).toBeNull();
-  });
-
-  it("accepts a timed tap or a false start, not a made-up number", () => {
-    expect(parseTap({ reactionMs: 210, falseStart: false })).toEqual({ reactionMs: 210, falseStart: false });
-    expect(parseTap({ reactionMs: null, falseStart: true })).toEqual({ reactionMs: null, falseStart: true });
-    expect(parseTap({ reactionMs: NaN, falseStart: false })).toBeNull();
-    expect(parseTap({ reactionMs: 210 })).toBeNull();
   });
 
   it("reduces movement to a direction", () => {
