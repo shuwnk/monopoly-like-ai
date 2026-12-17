@@ -68,6 +68,20 @@ export function moveVector(held: Set<string>): { dx: number; dy: number } {
   return { dx: on("right") - on("left"), dy: on("down") - on("up") };
 }
 
+/**
+ * Movement for two people on one keyboard: WASD for the first, arrows for the second.
+ * Fixed rather than bound, since a player may have put their own keys on either set.
+ */
+export function splitMoveVector(held: Set<string>, player: 0 | 1): { dx: number; dy: number } {
+  const [up, left, down, right] = SPLIT_KEYS[player];
+  const on = (k: string): number => (held.has(k) ? 1 : 0);
+  return { dx: on(right) - on(left), dy: on(down) - on(up) };
+}
+const SPLIT_KEYS = [
+  ["w", "a", "s", "d"],
+  ["arrowup", "arrowleft", "arrowdown", "arrowright"],
+] as const;
+
 /** how a key reads on screen: "arrowup" → "↑", " " → "Space" */
 export function keyLabel(key: string): string {
   const map: Record<string, string> = {
