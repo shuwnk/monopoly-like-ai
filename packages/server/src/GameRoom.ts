@@ -8,10 +8,9 @@ import {
   FDClient,
   FDServer,
   S2C,
-  type ActionMessage,
+  type ClientAction,
   type CreateRoomOptions,
   type ErrorMessage,
-  type FDInput,
   type FDOver,
   type FDStart,
   type LobbyMessage,
@@ -25,11 +24,10 @@ import {
   type ShowdownResultMessage,
   type ShowdownStartMessage,
   type StateMessage,
-  type TapMessage,
 } from "@party-monopoly/types";
 import { MISSING_TAP, resolveShowdown } from "./showdown.js";
 import { FloorDropSim } from "./FloorDropSim.js";
-import { isLegalAction } from "./validate.js";
+import { isLegalAction, parseAction, parseMove, parseTap } from "./validate.js";
 
 const cfg = DEFAULT_REFLEX_TAP_DUEL_CONFIG;
 // how long after "go" we wait for both taps before filling the rest as misses
@@ -98,16 +96,26 @@ export class GameRoom extends Room {
     if (Number.isFinite(d)) this.durationSec = Math.min(MAX_DURATION_S, Math.max(MIN_DURATION_S, Math.round(d)));
     const p = Number(options?.maxPlayers);
     this.maxClients = Number.isFinite(p) ? Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, Math.round(p))) : MIN_PLAYERS;
-    this.onMessage(C2S.action, (client, msg: ActionMessage) => this.onAction(client, msg));
-    this.onMessage(C2S.tap, (client, msg: TapMessage) => this.onTap(client, msg));
+    this.onMessage(C2S.action, (client, raw: unknown) => this.onAction(client, raw));
+    this.onMessage(C2S.tap, (client, raw: unknown) => this.onTap(client, raw));
     this.onMessage(C2S.start, (client) => this.onStartRequest(client));
     this.onMessage(C2S.sync, (client) => this.sendSnapshot(client));
     this.onMessage(C2S.restart, (client) => this.onRestartRequest(client));
     // movement input during a party round (reuses the Floor Drop wire protocol)
-    this.onMessage(FDClient.input, (client, msg: FDInput) => {
+    this.onMessage(FDClient.input, (client, raw: unknown) => {
       const id = this.partySeat.get(client.sessionId);
-      if (id !== undefined) this.partySim?.setInput(id, msg.dx, msg.dy);
+      const move = parseMove(raw);
+      if (id !== undefined && move) this.partySim?.setInput(id, move.dx, move.dy);
     });
+  }
+
+  // Every room shares one process, so an exception that escapes here ends all of
+  // them. Log it and play on; a broken simulation would only throw again on the next
+  // tick, so that closes this room instead.
+  override onUncaughtException(err: Error, method: string) {
+    const cause = err.cause instanceof Error ? err.cause : err; // Colyseus wraps the original
+    this.note(`ERROR in ${method}: ${cause.stack ?? cause.message}`);
+    if (method === "setSimulationInterval") void this.disconnect();
   }
 
   override onJoin(client: Client, options?: PlayerIdentity) {
@@ -521,12 +529,18 @@ export class GameRoom extends Room {
     return { ok: true, players: seated.length };
   }
 
-  private onAction(client: Client, msg: ActionMessage) {
+  private onAction(client: Client, raw: unknown) {
     if (!this.game) return;
     const you = this.seats.get(client.sessionId);
     if (!you) return;
 
-    const type = msg.action.type;
+    const wanted = parseAction(raw);
+    if (!wanted) {
+      this.note(`MALFORMED action from ${you} "${this.nameOf(you)}"`);
+      this.sendError(client, "malformed action");
+      return;
+    }
+    const type = wanted.type;
     if (!isLegalAction(this.game, you, type)) {
       // the usual cause is a stale client UI, but it is also what a tampered
       // client trips over — either way it is worth seeing
@@ -535,7 +549,7 @@ export class GameRoom extends Room {
       return;
     }
 
-    const action = this.toGameAction(msg.action, you);
+    const action = this.toGameAction(wanted, you);
     if (!action) {
       this.note(`MALFORMED ${type} from ${you} "${this.nameOf(you)}"`);
       this.sendError(client, "malformed action");
@@ -547,7 +561,7 @@ export class GameRoom extends Room {
   // Turn a wire ClientAction into an engine GameAction, threading the squareId
   // for the picks and the player id for bankruptcy. Rejects (null) a targeted
   // action with no square — the reducer would silently no-op it otherwise.
-  private toGameAction(action: ActionMessage["action"], you: PlayerId): GameAction | null {
+  private toGameAction(action: ClientAction, you: PlayerId): GameAction | null {
     switch (action.type) {
       case "DECLARE_BANKRUPT":
         return { type: action.type, playerId: you };
@@ -674,7 +688,7 @@ export class GameRoom extends Room {
     this.tapTimer = setTimeout(() => this.resolveShowdown(), TAP_TIMEOUT_MS);
   }
 
-  private onTap(client: Client, msg: TapMessage) {
+  private onTap(client: Client, raw: unknown) {
     if (!this.game || this.game.phase !== "RENT_SHOWDOWN") return;
     const you = this.seats.get(client.sessionId);
     // only the payer and the owner duel — a spectator's tap is ignored, and the
@@ -685,8 +699,10 @@ export class GameRoom extends Room {
       return;
     }
 
-    this.note(`tap from ${you} "${this.nameOf(you)}": ${msg.falseStart ? "false start" : `${Math.round(msg.reactionMs ?? -1)}ms`}`);
-    this.taps.set(you, { reactionMs: msg.reactionMs, falseStart: msg.falseStart });
+    const tap = parseTap(raw);
+    if (!tap) return;
+    this.note(`tap from ${you} "${this.nameOf(you)}": ${tap.falseStart ? "false start" : `${Math.round(tap.reactionMs ?? -1)}ms`}`);
+    this.taps.set(you, tap);
     if (this.duellists.every((id) => this.taps.has(id))) this.resolveShowdown();
   }
 
