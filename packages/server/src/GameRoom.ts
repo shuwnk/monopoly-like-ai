@@ -36,6 +36,9 @@ const TAP_TIMEOUT_MS = 5000;
 const PARTY_TICK_MS = 50;
 // how long the final-placement screen holds before the board resumes
 const PARTY_RESULT_MS = 3000;
+// a party round brought on by a duel waits this long, so the client gets to show who
+// won (its reveal runs 2.2 s) before the round takes over the screen
+const DUEL_REVEAL_MS = 2500;
 // how long we wait for a player's Copa / Aeroporto pick before auto-resolving it
 // with a sensible default, so an idle or dropped player can't stall the room
 const PICK_TIMEOUT_MS = 20000;
@@ -85,6 +88,7 @@ export class GameRoom extends Room {
   private partySeat = new Map<string, number>(); // sessionId -> fighter id
   private partyPlayers: PlayerId[] = []; // fighter id order -> board playerId (for the ranking)
   private partyOverTimer: ReturnType<typeof setTimeout> | null = null;
+  private partyStartTimer: ReturnType<typeof setTimeout> | null = null; // party round waiting on a duel reveal
   private pendingLeaves: PlayerId[] = []; // players who left mid-party; forfeited once it resolves
   // recent events, newest last. Goes to stdout (so it shows up in the host's log
   // stream) AND is kept here so the admin panel can show what just happened in a
@@ -348,6 +352,7 @@ export class GameRoom extends Room {
     if (this.tapTimer) clearTimeout(this.tapTimer);
     if (this.gameTimer) clearTimeout(this.gameTimer);
     if (this.partyOverTimer) clearTimeout(this.partyOverTimer);
+    this.clearPartyStartTimer();
     this.clearPickTimer();
     this.goTimer = null;
     this.tapTimer = null;
@@ -358,6 +363,11 @@ export class GameRoom extends Room {
   private clearPickTimer() {
     if (this.pickTimer) clearTimeout(this.pickTimer);
     this.pickTimer = null;
+  }
+
+  private clearPartyStartTimer() {
+    if (this.partyStartTimer) clearTimeout(this.partyStartTimer);
+    this.partyStartTimer = null;
   }
 
   // only the duel timers — NOT the game countdown, which must survive a showdown
@@ -575,9 +585,7 @@ export class GameRoom extends Room {
     }
   }
 
-  // Apply one action, broadcast, then advance side-effects: a rent duel starts a
-  // showdown; a Copa/Aeroporto pause arms the pick-timeout so a silent player
-  // can't stall the room. Every state change funnels through here.
+  // Apply one action, broadcast, then set up whatever the new phase needs.
   private applyAction(action: GameAction) {
     const before = this.game!;
     const res = reduce(before, action);
@@ -589,7 +597,15 @@ export class GameRoom extends Room {
     for (const e of res.events) this.note(`  · ${this.describe(e)}`);
     if (before.phase !== res.state.phase) this.note(`  phase ${before.phase} → ${res.state.phase}`);
     this.broadcastState();
-    const phase = this.game.phase;
+    this.enterPhase();
+  }
+
+  // Start whatever the current phase waits on: a duel, a party round, or the timeout
+  // that keeps a silent player from stalling the room. Call it after every reduce that
+  // can change the phase, or the room parks with nothing to move it on.
+  private enterPhase(partyDelayMs = 0) {
+    const phase = this.game!.phase;
+    if (phase !== "PARTY_ROUND") this.clearPartyStartTimer();
 
     if (phase === "RENT_SHOWDOWN") {
       this.clearPickTimer();
@@ -606,7 +622,9 @@ export class GameRoom extends Room {
       this.clearPickTimer();
       // start a party round only on ENTERING the phase — never re-enter one already
       // running (a stray re-entry would rebuild the sim / deref a cleared pendingMinigame)
-      if (!this.partySim) this.startPartyRound();
+      if (this.partySim || this.partyStartTimer) return;
+      if (partyDelayMs > 0) this.partyStartTimer = setTimeout(() => this.startPartyRound(), partyDelayMs);
+      else this.startPartyRound();
       return;
     }
     // a forfeit can abort a party round out from under its live sim (the engine
@@ -736,17 +754,20 @@ export class GameRoom extends Room {
     for (const e of sub.events) this.note(`  · ${this.describe(e)}`);
     this.game = sub.state;
     this.broadcastState();
-    // paying rent can push the payer into debt (or any other pausable phase) —
-    // arm the fallback so a silent/dropped player there can't stall the room
-    this.schedulePickFallback();
+    // paying rent can leave the payer in debt, or end the lap and bring up a party
+    // round; that one waits, since it takes the screen away from the duel result
+    this.enterPhase(DUEL_REVEAL_MS);
   }
 
   // --- party round (inline Floor Drop: the board room hosts an authoritative sim while
   // parked in PARTY_ROUND, then feeds the placement ranking back to the engine) ---
 
   private startPartyRound() {
-    const game = this.game!;
-    const parts = game.pendingMinigame!.participants; // the seated solvent players
+    this.clearPartyStartTimer();
+    const game = this.game;
+    // the clock can end the game while the round waits for a duel reveal
+    if (game?.phase !== "PARTY_ROUND" || !game.pendingMinigame) return;
+    const parts = game.pendingMinigame.participants; // the seated solvent players
     this.partyPlayers = parts.map((p) => p.playerId);
     // fighter id i ↔ participant i; a connected client controls their own fighter, others are bots
     const humans = parts.map((p, i) => {
