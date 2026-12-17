@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
-import type { MinigameRequest, MinigameResult } from "@party-monopoly/types";
+import type { MinigameRequest, MinigameResult, PlayerId } from "@party-monopoly/types";
 import { avatarRoster, resolveLook } from "../game/avatars.js";
 import { myLook } from "../store/profile.js";
-import { isGameKey, moveVector } from "../game/keybinds.js";
+import { activeBinds, isGameKey, moveHint, moveVector, splitMoveVector } from "../game/keybinds.js";
 import { createStage } from "../three/stage.js";
 import { frameArena } from "../three/cameraRig.js";
 import { createPuppet } from "../three/character.js";
 
-// A quick 3D "rent duel": you (P0, the lander) vs the property owner (P1, a bot)
+// A quick 3D "rent duel": the payer who landed (P0) and the property's owner (P1)
 // scramble to grab more coins in a short window. The winner's side feeds the
-// engine's rent multiplier via the same MinigameResult contract as the reflex
-// duel — so nothing in the engine/online path changes. Only the active human
-// plays; the owner is always AI here (one keyboard), like the Copa/Airport picks.
+// engine's rent multiplier via the MinigameResult contract. Against the bot you play
+// whichever side is yours; two people share the keyboard, WASD against the arrows.
 
 const HALFX = 6;
 const HALFZ = 4;
@@ -21,15 +20,24 @@ const DURATION = 14; // seconds of play
 const COUNTDOWN = 2;
 const COIN_CAP = 6;
 const SPAWN_EVERY = 0.55;
+const GOLD = "#ffd23f";
+const RED = "#ff8a8a";
+
+function duelGoal(mySeat: 0 | 1 | null, names: readonly string[]): string {
+  if (mySeat === null) return `${names[0]} owes ${names[1]}. Most coins wins!`;
+  return mySeat === 0 ? "grab the most coins to slash the rent!" : `${names[0]} owes you. Grab the most coins to raise the rent!`;
+}
 
 export function ArenaDuel({
   request,
   onResult,
+  nameOf,
   aiSeat,
   aiSkill = 0.6,
 }: {
   request: MinigameRequest;
   onResult: (result: MinigameResult) => void;
+  nameOf: (id: PlayerId) => string;
   aiSeat?: 0 | 1;
   aiSkill?: number;
 }): JSX.Element {
@@ -41,11 +49,12 @@ export function ArenaDuel({
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
   const [, force] = useState(0);
+  // the side played by the only human, or null when two people share the keyboard
+  const mySeat = aiSeat === undefined ? null : aiSeat === 0 ? 1 : 0;
+  const names = request.participants.map((p, i) => (i === mySeat ? "You" : nameOf(p.playerId)));
 
   useEffect(() => {
     const canvas = canvasRef.current!;
-    const p0AI = aiSeat === 0; // the lander is an AI turn
-
     const stage = createStage(canvas, {
       width: canvas.width,
       height: canvas.height,
@@ -78,12 +87,14 @@ export function ArenaDuel({
       scene.add(b);
     }
 
-    // two brawlers — you gold-outlined, owner red-outlined
+    // your own side wears your look and the gold outline (the payer, with two humans)
     const roster = avatarRoster(resolveLook(myLook()), 2);
-    const you = createPuppet(scene, roster[0]!, { toon: true, outline: "#ffd23f" });
-    const opp = createPuppet(scene, roster[1]!, { toon: true, outline: "#ff5566" });
-    you.group.scale.setScalar(0.9);
-    opp.group.scale.setScalar(0.9);
+    const gold = mySeat ?? 0;
+    const puppets = [0, 1].map((seat) => {
+      const p = createPuppet(scene, roster[seat === gold ? 0 : 1]!, { toon: true, outline: seat === gold ? GOLD : RED });
+      p.group.scale.setScalar(0.9);
+      return p;
+    });
 
     // coins
     const coinGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.1, 14);
@@ -124,8 +135,8 @@ export function ArenaDuel({
 
     // state
     const P = [
-      { x: -HALFX * 0.6, z: 0, aim: 0, score: 0, ai: p0AI, pup: you },
-      { x: HALFX * 0.6, z: 0, aim: Math.PI, score: 0, ai: true, pup: opp },
+      { x: -HALFX * 0.6, z: 0, aim: 0, score: 0, ai: aiSeat === 0, pup: puppets[0]! },
+      { x: HALFX * 0.6, z: 0, aim: Math.PI, score: 0, ai: aiSeat === 1, pup: puppets[1]! },
     ];
     const keys = new Set<string>();
     let mode: "countdown" | "playing" | "result" = "countdown";
@@ -138,7 +149,7 @@ export function ArenaDuel({
     const kd = (e: KeyboardEvent): void => {
       const k = e.key.toLowerCase();
       keys.add(k);
-      if (isGameKey(k)) e.preventDefault();
+      if (isGameKey(k) || k.startsWith("arrow")) e.preventDefault();
     };
     const ku = (e: KeyboardEvent): void => void keys.delete(e.key.toLowerCase());
     window.addEventListener("keydown", kd);
@@ -194,11 +205,11 @@ export function ArenaDuel({
           spawnT = SPAWN_EVERY;
           spawnCoin();
         }
-        for (const p of P) {
+        for (const [seat, p] of P.entries()) {
           let mx = 0;
           let mz = 0;
           if (!p.ai) {
-            ({ dx: mx, dy: mz } = moveVector(keys));
+            ({ dx: mx, dy: mz } = mySeat === null ? splitMoveVector(keys, seat === 0 ? 0 : 1) : moveVector(keys));
           } else {
             const tc = nearestCoin(p.x, p.z);
             if (tc) {
@@ -233,10 +244,10 @@ export function ArenaDuel({
           const w = P[0]!.score >= P[1]!.score ? 0 : 1;
           if (bannerRef.current) {
             bannerRef.current.style.opacity = "1";
-            bannerRef.current.textContent = w === 0 ? "You win the duel!" : "Owner wins — full rent!";
-            bannerRef.current.style.color = w === 0 ? "#4ade80" : "#ff6a6a";
+            bannerRef.current.textContent = mySeat === null ? `${names[w]} wins the duel!` : w === mySeat ? "You win the duel!" : "You lost the duel.";
+            bannerRef.current.style.color = mySeat === null || w === mySeat ? "#4ade80" : "#ff6a6a";
           }
-          blip(w === 0 ? 900 : 200, 0.4);
+          blip(mySeat === null || w === mySeat ? 900 : 200, 0.4);
         }
       } else {
         resultT -= dt;
@@ -248,8 +259,8 @@ export function ArenaDuel({
         c.mesh.rotation.z += dt * 4;
         c.mesh.position.y = 0.4 + Math.sin(now * 0.005 + c.x) * 0.08;
       }
-      if (youScoreRef.current) youScoreRef.current.textContent = `You  ${P[0]!.score}`;
-      if (oppScoreRef.current) oppScoreRef.current.textContent = `${P[1]!.score}  Owner`;
+      if (youScoreRef.current) youScoreRef.current.textContent = `${names[0]}  ${P[0]!.score}`;
+      if (oppScoreRef.current) oppScoreRef.current.textContent = `${P[1]!.score}  ${names[1]}`;
       if (timerRef.current) timerRef.current.textContent = mode === "playing" ? `${Math.max(0, Math.ceil(matchT))}s` : "";
 
       renderer.render(scene, camera);
@@ -262,8 +273,7 @@ export function ArenaDuel({
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", kd);
       window.removeEventListener("keyup", ku);
-      you.dispose();
-      opp.dispose();
+      for (const p of puppets) p.dispose();
       toonRamp.dispose();
       void ac.close();
       stage.dispose();
@@ -273,17 +283,17 @@ export function ArenaDuel({
   return (
     <section style={{ margin: "8px 0 16px", padding: 12, borderRadius: "var(--radius)", background: "var(--panel-2)", border: "1px solid var(--accent)" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <div style={{ fontWeight: 800, fontSize: 15 }}>💰 Rent Duel — grab the most coins to slash the rent!</div>
+        <div style={{ fontWeight: 800, fontSize: 15 }}>💰 Rent Duel — {duelGoal(mySeat, names)}</div>
         <div style={{ fontSize: 12, color: "var(--muted)" }}>base rent {request.context.stakeData!.baseRent}</div>
       </div>
       <div style={{ position: "relative", width: "100%", maxWidth: 640, margin: "0 auto" }}>
         <canvas ref={canvasRef} width={640} height={420} style={{ width: "100%", aspectRatio: "640 / 420", background: "#0c1119", borderRadius: 8, display: "block", cursor: "none" }} />
-        <div ref={youScoreRef} style={{ position: "absolute", top: 10, left: 14, color: "#ffd23f", fontWeight: 900, fontSize: 18, textShadow: "0 1px 3px #000", pointerEvents: "none" }}>You  0</div>
-        <div ref={oppScoreRef} style={{ position: "absolute", top: 10, right: 14, color: "#ff8a8a", fontWeight: 900, fontSize: 18, textShadow: "0 1px 3px #000", pointerEvents: "none" }}>0  Owner</div>
+        <div ref={youScoreRef} style={{ position: "absolute", top: 10, left: 14, color: mySeat === 1 ? RED : GOLD, fontWeight: 900, fontSize: 18, textShadow: "0 1px 3px #000", pointerEvents: "none" }}>{names[0]}  0</div>
+        <div ref={oppScoreRef} style={{ position: "absolute", top: 10, right: 14, color: mySeat === 1 ? GOLD : RED, fontWeight: 900, fontSize: 18, textShadow: "0 1px 3px #000", pointerEvents: "none" }}>0  {names[1]}</div>
         <div ref={timerRef} style={{ position: "absolute", top: 12, left: 0, right: 0, textAlign: "center", color: "#fff", fontWeight: 800, fontSize: 16, textShadow: "0 1px 3px #000", pointerEvents: "none" }} />
         <div ref={bannerRef} style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", color: "#ffe6bf", fontWeight: 900, fontSize: 40, textShadow: "0 2px 12px #000", pointerEvents: "none" }}>3</div>
       </div>
-      <p style={{ textAlign: "center", fontSize: 12, color: "var(--muted)", marginTop: 6 }}>WASD to move · grab the gold coins · most coins wins the duel</p>
+      <p style={{ textAlign: "center", fontSize: 12, color: "var(--muted)", marginTop: 6 }}>{mySeat === null ? `${names[0]}: WASD · ${names[1]}: arrow keys` : `${moveHint(activeBinds())} to move`} · most coins wins the duel</p>
     </section>
   );
 }

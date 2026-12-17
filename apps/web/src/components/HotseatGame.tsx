@@ -12,7 +12,7 @@ import { BuildPrompt, DebtPanel, airportTargets, copaTargets, sellTargets } from
 
 // Hotseat shell: renders the mirrored snapshot and the buttons that dispatch
 // actions through the reducer. With vsAI, player 2 (p1) is a bot — an effect
-// drives its turn and it auto-plays the reflex duel.
+// drives its turn and it plays its own side of rent duels.
 export function HotseatGame({ onLeave, vsAI = false }: { onLeave: () => void; vsAI?: boolean }): JSX.Element {
   const state = useGameStore((s) => s.state);
   const dispatch = useGameStore((s) => s.dispatch);
@@ -175,6 +175,7 @@ export function HotseatGame({ onLeave, vsAI = false }: { onLeave: () => void; vs
           key={state.pendingMinigame.context.stakeData!.propertyId + "-" + state.activePlayerIndex}
           request={state.pendingMinigame}
           onResult={(r) => dispatch({ type: "SUBMIT_MINIGAME_RESULT", result: r })}
+          nameOf={(id) => state.players.find((p) => p.id === id)?.name ?? String(id)}
           {...(aiSeat !== undefined ? { aiSeat, aiSkill } : {})}
         />
       )}
