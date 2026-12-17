@@ -60,12 +60,9 @@ interface OnlineStore {
 }
 
 let client: OnlineClient | null = null;
-// Safety net for the duel reveal. The duel view dismisses itself after a beat,
-// but its timer dies with it — and OnlineGame unmounts the duel as soon as a
-// party round starts. A reveal left standing hides every turn button, which
-// stranded a player mid-game ("couldn't roll the dice on my turn"). The store
-// therefore drops it on a timer of its own, which no view can cancel.
-const REVEAL_MAX_MS = 4000;
+// how long the duel's final score stays up before the board comes back. The server
+// holds a following party round for slightly longer, so the score is always seen.
+const REVEAL_MS = 2200;
 // how long to keep retrying a dropped connection — the server holds a seat for
 // 30s, so give up only once it really is gone
 const RECONNECT_FOR_MS = 27000;
@@ -102,8 +99,7 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
           status: playing,
           ...(keepDuel ? {} : { duel: null, duelOver: null }),
           lobby: null,
-          party: null,
-          partyOver: null,
+          ...(state.phase === "PARTY_ROUND" ? {} : { party: null, partyOver: null }),
           ...(looks ? { looks } : {}),
           ...(endsAt !== undefined ? { endsAt } : {}),
         });
@@ -136,7 +132,7 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
         revealTimer = setTimeout(() => {
           revealTimer = null;
           set({ duel: null, duelOver: null });
-        }, REVEAL_MAX_MS);
+        }, REVEAL_MS);
       },
       onError: (message: string) => set({ error: message, status: "error" }),
       onLeave: () => {

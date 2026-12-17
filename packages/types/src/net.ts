@@ -1,15 +1,13 @@
 import type { PlayerId } from "./ids.js";
 import type { PlayerLook } from "./look.js";
-import type { MinigameOutcome } from "./minigame.js";
 
 // Online wire protocol between the Colyseus server and a client. The server is
-// authoritative: it holds the GameState, runs reduce(), and arbitrates the
-// reflex showdown. Clients send intents and taps, never results.
+// authoritative: it holds the GameState, runs reduce(), and simulates the rent
+// duel and party rounds. Clients send intents, never results.
 
 // client -> server message names
 export const C2S = {
   action: "action",
-  tap: "tap",
   start: "start", // host asks to start the game before the room is full
   restart: "restart", // host asks to replay the match with the same players
   // "I'm listening now" — sent once the client has its handlers attached, so the
@@ -23,9 +21,6 @@ export const C2S = {
 export const S2C = {
   state: "state",
   lobby: "lobby", // pre-game: how many have joined, and whether you're the host
-  showdownStart: "showdown:start",
-  showdownGo: "showdown:go",
-  showdownResult: "showdown:result",
   error: "error",
 } as const;
 
@@ -54,14 +49,6 @@ export interface ClientAction {
 
 export interface ActionMessage {
   readonly action: ClientAction;
-}
-
-// sent during a showdown. reactionMs is measured from the client's receipt of
-// "showdown:go" (not a wall clock), so there's no clock to sync. falseStart
-// means the player tapped while the screen was still red.
-export interface TapMessage {
-  readonly reactionMs: number | null;
-  readonly falseStart: boolean;
 }
 
 // who a client says it is. Both creating and joining carry it; the server
@@ -109,34 +96,6 @@ export interface StateMessage<TState> {
   // state rather than inside it: the engine is deterministic and knows nothing
   // about how players are drawn.
   readonly looks?: Readonly<Record<string, PlayerLook>>;
-}
-
-// red — get ready. carries the flat rent so the client can show the stakes, and
-// the two duellists so everyone else knows to watch rather than tap (only these
-// two may send a tap; the rest of the table spectates).
-export interface ShowdownStartMessage {
-  readonly baseRent: number;
-  readonly payerId: PlayerId;
-  readonly ownerId: PlayerId;
-}
-
-// green now; start measuring reaction from the moment this arrives.
-export type ShowdownGoMessage = Record<string, never>;
-
-// sent once the server has adjudicated, before the resolved state arrives, so a
-// client can show both players' reaction times and the margin. reaction times
-// are the *sanitized* values (a sub-floor tap is reported as a false start), so
-// what the client shows always agrees with the outcome. index order is the
-// participants' [payer, owner]; the recipient maps to "you" via its own PlayerId.
-export interface ShowdownResultMessage {
-  readonly payerId: PlayerId;
-  readonly ownerId: PlayerId;
-  readonly payerReactionMs: number | null;
-  readonly ownerReactionMs: number | null;
-  readonly payerFalseStart: boolean;
-  readonly ownerFalseStart: boolean;
-  readonly outcome: MinigameOutcome;
-  readonly aborted: boolean;
 }
 
 export interface ErrorMessage {

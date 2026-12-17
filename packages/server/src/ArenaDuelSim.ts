@@ -12,6 +12,8 @@ const MOVE = 6.2; // units/sec
 const PICKUP = 0.72; // how close counts as grabbing a coin
 const COIN_CAP = 6;
 const SPAWN_EVERY = 0.55;
+const STEP = 0.05; // longest single step, so nobody skips over a coin
+const MAX_CATCHUP = 0.5; // a longer stall than this is dropped rather than replayed
 const BOT_REACT = 0.12; // bot re-picks its target this often
 
 interface Duellist {
@@ -36,9 +38,11 @@ export class ArenaDuelSim {
   private elapsed = 0;
   private countdown: number;
   private duration: number;
+  private random: () => number;
   over = false;
 
-  constructor(opts: { countdownSec: number; durationSec: number; bots?: readonly boolean[] }) {
+  constructor(opts: { countdownSec: number; durationSec: number; bots?: readonly boolean[]; random?: () => number }) {
+    this.random = opts.random ?? Math.random;
     this.countdown = opts.countdownSec;
     this.duration = opts.durationSec;
     const mk = (x: number, isBot: boolean): Duellist => ({ x, z: 0, score: 0, isBot, input: { dx: 0, dy: 0 }, botT: 0 });
@@ -72,8 +76,13 @@ export class ArenaDuelSim {
     return [this.sides[0].score, this.sides[1].score];
   }
 
+  // A busy server ticks late; catch up in small steps so the duel still takes as
+  // long as its clock says.
   update(dt: number): void {
-    if (this.over) return;
+    for (let left = Math.min(dt, MAX_CATCHUP); left > 1e-6 && !this.over; left -= STEP) this.step(Math.min(STEP, left));
+  }
+
+  private step(dt: number): void {
 
     // countdown first: nobody moves, no coins
     if (this.countdown > 0) {
@@ -97,13 +106,16 @@ export class ArenaDuelSim {
         d.x = Math.max(-AD_HALFX + 0.5, Math.min(AD_HALFX - 0.5, d.x));
         d.z = Math.max(-AD_HALFZ + 0.5, Math.min(AD_HALFZ - 0.5, d.z));
       }
-      // grab anything underfoot
-      for (const c of this.coins) {
-        if (c.active && Math.hypot(c.x - d.x, c.z - d.z) < PICKUP) {
-          c.active = false;
-          d.score++;
-        }
-      }
+    }
+
+    // with both in reach the closer one gets the coin; level, it's a coin toss
+    for (const c of this.coins) {
+      if (!c.active) continue;
+      const [a, b] = this.sides.map((d) => Math.hypot(c.x - d.x, c.z - d.z)) as [number, number];
+      if (Math.min(a, b) >= PICKUP) continue;
+      c.active = false;
+      const first = a === b ? this.random() < 0.5 : a < b;
+      this.sides[first ? 0 : 1].score++;
     }
 
     if (this.elapsed >= this.duration) this.over = true;
@@ -112,8 +124,8 @@ export class ArenaDuelSim {
   private spawn(): void {
     const c = this.coins.find((k) => !k.active);
     if (!c) return;
-    c.x = (Math.random() - 0.5) * (AD_HALFX * 2 - 1.4);
-    c.z = (Math.random() - 0.5) * (AD_HALFZ * 2 - 1.4);
+    c.x = (this.random() - 0.5) * (AD_HALFX * 2 - 1.4);
+    c.z = (this.random() - 0.5) * (AD_HALFZ * 2 - 1.4);
     c.active = true;
   }
 

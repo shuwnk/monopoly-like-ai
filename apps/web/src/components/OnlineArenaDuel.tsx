@@ -161,6 +161,7 @@ export function OnlineArenaDuel({
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", blur);
       for (const p of puppets) p.dispose();
+      ramp.dispose();
       stage.dispose();
     };
   }, [start, snap, onInput, youPlay]);
@@ -206,7 +207,7 @@ export function OnlineArenaDuel({
 
         {over && (
           <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", background: "rgba(8,10,14,0.8)", borderRadius: 8 }}>
-            <div style={{ textAlign: "center" }}>
+            <div style={{ textAlign: "center", color: "#fff" }}>
               <div style={{ fontSize: 30, fontWeight: 900, color: youWon ? "#4ac36b" : start.you >= 0 ? "#d64545" : "#fff" }}>
                 {over.score[0]} — {over.score[1]}
               </div>
