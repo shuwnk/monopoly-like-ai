@@ -7,8 +7,9 @@ import type {
   FDStart,
   LobbyMessage,
   PlayerId,
-  ShowdownResultMessage,
-  ShowdownStartMessage,
+  ADOver,
+  ADSnapshot,
+  ADStart,
   PlayerLook,
 } from "@party-monopoly/types";
 import { create } from "zustand";
@@ -24,21 +25,6 @@ export type ConnStatus =
   | "error"
   | "left"; // opponent left / disconnected
 
-// one showdown signal the duel view reacts to. seq bumps each phase change so a
-// re-mount or effect can tell "go" apart from a stale "start"; id stays constant
-// across a single showdown's phases so the view isn't remounted mid-duel.
-export interface ShowdownSignal {
-  phase: "start" | "go" | "result";
-  baseRent: number;
-  seq: number;
-  id: number;
-  // the two duellists; every other player at the table only watches
-  payerId: PlayerId;
-  ownerId: PlayerId;
-  // present only in the "result" phase: both reaction times + the outcome
-  result?: ShowdownResultMessage;
-}
-
 // an active party round: your fighter id + the roster. Snapshots stream at 20Hz into
 // `partySnap.current` (a stable ref, NOT reactive — the renderer reads it each frame).
 export interface PartyInfo {
@@ -52,7 +38,9 @@ interface OnlineStore {
   state: GameState | null;
   you: PlayerId | null;
   error: string | null;
-  showdown: ShowdownSignal | null;
+  duel: ADStart | null; // set while a rent duel is live
+  duelOver: ADOver | null; // final score, held briefly
+  duelSnap: { current: ADSnapshot | null }; // stable ref, mutated per tick
   endsAt: number | null; // epoch ms the countdown hits zero
   lobby: LobbyMessage | null; // pre-game: who's joined and whether you host
   looks: Readonly<Record<string, PlayerLook>>; // every seated player's chosen avatar/colour/hat
@@ -66,9 +54,8 @@ interface OnlineStore {
   startGame: () => void;
   restartGame: () => void;
   sendAction: (type: ClientActionType, squareId?: number) => void;
-  sendTap: (reactionMs: number | null, falseStart: boolean) => void;
+  sendDuelInput: (dx: number, dy: number) => void;
   sendPartyInput: (dx: number, dy: number) => void;
-  dismissShowdown: () => void;
   disconnect: () => void;
 }
 
@@ -95,6 +82,7 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
   // stable snapshot ref: party snapshots (20Hz) are written here, not into reactive state,
   // so they don't re-render React — the party renderer reads .current each frame
   const partySnap: { current: FDSnapshot | null } = { current: null };
+  const duelSnap: { current: ADSnapshot | null } = { current: null };
 
   function handlers() {
     return {
@@ -104,17 +92,15 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
         // state also arrives when a party round resolves → clear the party view.
         if (state.phase === "GAME_OVER") OnlineClient.clearStoredSession(); // nothing to resume into
         const playing = get().status === "left" ? "left" : "playing";
-        // Keep the duel signal alive while the board says the duel still is. A
-        // bystander leaving mid-duel re-broadcasts state, and unconditionally
-        // clearing here stripped the tap UI from both duellists — they timed out
-        // and rent was charged flat with no reveal.
-        const sig = get().showdown;
-        const showdown = sig && (sig.phase === "result" || state.phase === "RENT_SHOWDOWN") ? sig : null;
+        // Keep the duel view up while the board says a duel is still running. A
+        // bystander leaving mid-duel re-broadcasts state; clearing here would rip
+        // the arena away from both duellists mid-scramble.
+        const keepDuel = state.phase === "RENT_SHOWDOWN" || !!get().duelOver;
         set({
           state,
           you,
           status: playing,
-          showdown,
+          ...(keepDuel ? {} : { duel: null, duelOver: null }),
           lobby: null,
           party: null,
           partyOver: null,
@@ -126,33 +112,30 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
         partySnap.current = null;
         // a party round takes over the screen, so any duel reveal is over
         clearReveal();
-        set({ party: { you: msg.you, roster: msg.players }, partyOver: null, showdown: null });
+        set({ party: { you: msg.you, roster: msg.players }, partyOver: null, duel: null, duelOver: null });
       },
       onPartySnap: (snap: FDSnapshot) => {
         partySnap.current = snap; // non-reactive: read by the renderer's rAF loop
       },
       onPartyOver: (over: FDOver) => set({ partyOver: over }),
       onLobby: (lobby: LobbyMessage) => set({ lobby, status: "waiting" }),
-      onShowdownStart: (m: ShowdownStartMessage) =>
-        set((s) => ({
-          showdown: {
-            phase: "start",
-            baseRent: m.baseRent,
-            payerId: m.payerId,
-            ownerId: m.ownerId,
-            seq: (s.showdown?.seq ?? 0) + 1,
-            id: (s.showdown?.id ?? 0) + 1,
-          },
-        })),
-      onShowdownGo: () => set((s) => ({ showdown: s.showdown ? { ...s.showdown, phase: "go", seq: s.showdown.seq + 1 } : null })),
-      onShowdownResult: (result: ShowdownResultMessage) => {
-        set((s) => ({
-          showdown: s.showdown ? { ...s.showdown, phase: "result", seq: s.showdown.seq + 1, result } : null,
-        }));
+      onDuelStart: (msg: ADStart) => {
+        duelSnap.current = null;
+        clearReveal();
+        set({ duel: msg, duelOver: null });
+      },
+      onDuelSnap: (snap: ADSnapshot) => {
+        duelSnap.current = snap; // non-reactive: the renderer reads it per frame
+      },
+      onDuelOver: (over: ADOver) => {
+        set({ duelOver: over });
+        // Hold the score briefly, then drop the duel view. On a timer the view
+        // cannot cancel — a stuck duel overlay hides every turn button, which
+        // stranded a player mid-game once already.
         clearReveal();
         revealTimer = setTimeout(() => {
           revealTimer = null;
-          if (get().showdown?.phase === "result") set({ showdown: null });
+          set({ duel: null, duelOver: null });
         }, REVEAL_MAX_MS);
       },
       onError: (message: string) => set({ error: message, status: "error" }),
@@ -188,7 +171,9 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
     state: null,
     you: null,
     error: null,
-    showdown: null,
+    duel: null,
+    duelOver: null,
+    duelSnap,
     endsAt: null,
     looks: {},
     lobby: null,
@@ -240,9 +225,8 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
     },
 
     sendAction: (type, squareId) => client?.sendAction(type, squareId),
-    sendTap: (reactionMs, falseStart) => client?.sendTap(reactionMs, falseStart),
+    sendDuelInput: (dx, dy) => client?.sendDuelInput(dx, dy),
     sendPartyInput: (dx, dy) => client?.sendPartyInput(dx, dy),
-    dismissShowdown: () => set({ showdown: null }),
 
     disconnect: () => {
       leaving = true;
@@ -250,7 +234,7 @@ export const useOnlineStore = create<OnlineStore>((set, get) => {
       client?.leave();
       client = null;
       partySnap.current = null;
-      set({ status: "idle", roomId: null, state: null, you: null, error: null, showdown: null, endsAt: null, looks: {}, lobby: null, party: null, partyOver: null });
+      set({ status: "idle", roomId: null, state: null, you: null, error: null, duel: null, duelOver: null, endsAt: null, looks: {}, lobby: null, party: null, partyOver: null });
     },
   };
 });

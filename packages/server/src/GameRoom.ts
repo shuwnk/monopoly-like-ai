@@ -1,8 +1,8 @@
 import { Room, type Client } from "colyseus";
 import { createInitialState, reduce, type GameAction, type GameEvent, type GameState } from "@party-monopoly/engine";
-import { DEFAULT_REFLEX_TAP_DUEL_CONFIG } from "@party-monopoly/minigame-harness";
-import type { ReflexInput } from "@party-monopoly/minigame-harness";
 import {
+  ADClient,
+  ADServer,
   asPlayerId,
   C2S,
   FDClient,
@@ -21,17 +21,19 @@ import {
   type PlayerLook,
   EMPTY_LOOK,
   sanitizeLook,
-  type ShowdownResultMessage,
-  type ShowdownStartMessage,
+  type ADOver,
+  type ADStart,
   type StateMessage,
 } from "@party-monopoly/types";
-import { MISSING_TAP, resolveShowdown } from "./showdown.js";
+import { ArenaDuelSim } from "./ArenaDuelSim.js";
 import { FloorDropSim } from "./FloorDropSim.js";
-import { isLegalAction, parseAction, parseMove, parseTap } from "./validate.js";
+import { isLegalAction, parseAction, parseMove } from "./validate.js";
 
-const cfg = DEFAULT_REFLEX_TAP_DUEL_CONFIG;
-// how long after "go" we wait for both taps before filling the rest as misses
-const TAP_TIMEOUT_MS = 5000;
+// rent duel: a short coin scramble. Kept brief on purpose — it fires on every
+// rent payment (~27 a game), so seconds here are minutes over a match.
+const DUEL_COUNTDOWN_S = 2;
+const DUEL_DURATION_S = 10;
+const DUEL_TICK_MS = 50; // 20 Hz, same as the party round
 // party round: authoritative Floor Drop tick rate (20 Hz, matching the standalone room)
 const PARTY_TICK_MS = 50;
 // how long the final-placement screen holds before the board resumes
@@ -67,8 +69,10 @@ export class GameRoom extends Room {
   // seat -> who that player says they are. Keyed by seat, not sessionId, so a
   // reconnecting player keeps their name.
   private profiles = new Map<PlayerId, { name: string; look: PlayerLook }>();
-  // collected taps for the current showdown, keyed by playerId
-  private taps = new Map<PlayerId, ReflexInput>();
+  // the live rent duel: an authoritative coin-grab sim, same pattern as the
+  // party round. sessionId -> which side (0 payer, 1 owner) that client plays.
+  private duelSim: ArenaDuelSim | null = null;
+  private duelSeat = new Map<string, number>();
   // the two players in the live duel; everyone else spectates and may not tap
   private duellists: PlayerId[] = [];
   private goTimer: ReturnType<typeof setTimeout> | null = null;
@@ -101,7 +105,11 @@ export class GameRoom extends Room {
     const p = Number(options?.maxPlayers);
     this.maxClients = Number.isFinite(p) ? Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, Math.round(p))) : MIN_PLAYERS;
     this.onMessage(C2S.action, (client, raw: unknown) => this.onAction(client, raw));
-    this.onMessage(C2S.tap, (client, raw: unknown) => this.onTap(client, raw));
+    this.onMessage(ADClient.input, (client, raw: unknown) => {
+      const seat = this.duelSeat.get(client.sessionId);
+      const move = parseMove(raw);
+      if (seat !== undefined && move) this.duelSim?.setInput(seat, move.dx, move.dy);
+    });
     this.onMessage(C2S.start, (client) => this.onStartRequest(client));
     this.onMessage(C2S.sync, (client) => this.sendSnapshot(client));
     this.onMessage(C2S.restart, (client) => this.onRestartRequest(client));
@@ -378,6 +386,7 @@ export class GameRoom extends Room {
     this.tapTimer = null;
     this.showdownArmed = false;
     this.duellists = [];
+    this.stopDuelSim();
   }
 
   private startGame() {
@@ -525,7 +534,7 @@ export class GameRoom extends Room {
     this.abortPartyRound();
     this.showdownArmed = false;
     this.duellists = [];
-    this.taps.clear();
+    this.stopDuelSim();
     this.pendingLeaves = [];
     this.game = createInitialState({
       seed: Date.now(),
@@ -686,71 +695,86 @@ export class GameRoom extends Room {
     if (!game.pendingMinigame?.context.stakeData) return;
     const [payer, owner] = game.pendingMinigame.participants;
     if (!payer || !owner) return;
-    this.taps.clear();
     this.showdownArmed = true;
     this.duellists = [payer.playerId, owner.playerId];
-    const baseRent = game.pendingMinigame.context.stakeData.baseRent;
-    this.note(`showdown armed: ${this.nameOf(payer.playerId)} (payer) vs ${this.nameOf(owner.playerId)} (owner), base rent ${baseRent}`);
-    this.broadcast(S2C.showdownStart, {
+    const { baseRent, propertyId } = game.pendingMinigame.context.stakeData;
+    this.note(`duel armed: ${this.nameOf(payer.playerId)} (payer) vs ${this.nameOf(owner.playerId)} (owner), base rent ${baseRent}`);
+
+    // A player who isn't connected right now still has to have a side played —
+    // otherwise the duel never ends and the whole room waits on them.
+    const seatOf = (id: PlayerId): Client | undefined => this.clients.find((c) => this.seats.get(c.sessionId) === id);
+    const payerClient = seatOf(payer.playerId);
+    const ownerClient = seatOf(owner.playerId);
+    this.duelSim = new ArenaDuelSim({
+      countdownSec: DUEL_COUNTDOWN_S,
+      durationSec: DUEL_DURATION_S,
+      bots: [!payerClient, !ownerClient],
+    });
+    this.duelSeat.clear();
+    if (payerClient) this.duelSeat.set(payerClient.sessionId, 0);
+    if (ownerClient) this.duelSeat.set(ownerClient.sessionId, 1);
+
+    const start: ADStart = {
+      you: -1,
+      sides: [
+        { seat: 0, name: this.nameOf(payer.playerId), look: this.lookOf(payer.playerId) },
+        { seat: 1, name: this.nameOf(owner.playerId), look: this.lookOf(owner.playerId) },
+      ],
       baseRent,
-      payerId: payer.playerId,
-      ownerId: owner.playerId,
-    } satisfies ShowdownStartMessage);
-
-    const delay = cfg.minDelayMs + Math.random() * (cfg.maxDelayMs - cfg.minDelayMs);
-    this.goTimer = setTimeout(() => this.goSignal(), delay);
-  }
-
-  private goSignal() {
-    this.broadcast(S2C.showdownGo, {});
-    this.tapTimer = setTimeout(() => this.resolveShowdown(), TAP_TIMEOUT_MS);
-  }
-
-  private onTap(client: Client, raw: unknown) {
-    if (!this.game || this.game.phase !== "RENT_SHOWDOWN") return;
-    const you = this.seats.get(client.sessionId);
-    // only the payer and the owner duel — a spectator's tap is ignored, and the
-    // duel resolves as soon as those two have answered (not the whole table,
-    // which at 3+ players would never happen and always burn the tap timeout)
-    if (!you || !this.duellists.includes(you) || this.taps.has(you)) {
-      if (you && !this.duellists.includes(you)) this.note(`tap from ${you} "${this.nameOf(you)}" IGNORED — not a duellist`);
-      return;
+      propertyName: game.board[propertyId]?.name ?? "",
+      countdownSec: DUEL_COUNTDOWN_S,
+      durationSec: DUEL_DURATION_S,
+    };
+    // everyone watches; the two duellists are told which side is theirs
+    for (const c of this.clients) {
+      const you = this.duelSeat.get(c.sessionId);
+      c.send(ADServer.start, { ...start, you: you === undefined ? -1 : (you as 0 | 1) } satisfies ADStart);
     }
+    this.setSimulationInterval((dtMs) => this.duelTick(dtMs), DUEL_TICK_MS);
+  }
 
-    const tap = parseTap(raw);
-    if (!tap) return;
-    this.note(`tap from ${you} "${this.nameOf(you)}": ${tap.falseStart ? "false start" : `${Math.round(tap.reactionMs ?? -1)}ms`}`);
-    this.taps.set(you, tap);
-    if (this.duellists.every((id) => this.taps.has(id))) this.resolveShowdown();
+  private duelTick(dtMs: number) {
+    const sim = this.duelSim;
+    if (!sim) return;
+    sim.update(Math.min(0.05, dtMs / 1000));
+    this.broadcast(ADServer.snap, sim.snapshot());
+    if (sim.over) this.resolveShowdown();
+  }
+
+  // Tear the duel sim down. Shared by the normal finish and by an abort, so a
+  // stale sim can never keep ticking against a board that has moved on.
+  private stopDuelSim() {
+    if (!this.duelSim) return;
+    this.duelSim = null;
+    this.duelSeat.clear();
+    this.setSimulationInterval();
   }
 
   private resolveShowdown() {
+    const sim = this.duelSim;
+    this.stopDuelSim();
     this.clearShowdownTimers();
     const game = this.game;
     // a bystander's forfeit can abort the duel between arming and resolution;
     // the phase (and pendingMinigame) guard means there's nothing left to resolve
-    if (!game || game.phase !== "RENT_SHOWDOWN" || !game.pendingMinigame) return;
+    if (!game || game.phase !== "RENT_SHOWDOWN" || !game.pendingMinigame || !sim) return;
 
     const [payer, owner] = game.pendingMinigame.participants;
-    const payerTap = this.taps.get(payer!.playerId) ?? MISSING_TAP;
-    const ownerTap = this.taps.get(owner!.playerId) ?? MISSING_TAP;
-
-    const res = resolveShowdown(game, payerTap, ownerTap, cfg.drawWindowMs, cfg.minHumanReactionMs);
-    // tell both clients the reveal before the resolved state clears the duel
-    this.broadcast(S2C.showdownResult, {
-      payerId: res.payerId,
-      ownerId: res.ownerId,
-      payerReactionMs: res.payerTap.reactionMs,
-      ownerReactionMs: res.ownerTap.reactionMs,
-      payerFalseStart: res.payerTap.falseStart,
-      ownerFalseStart: res.ownerTap.falseStart,
-      outcome: res.result.outcome,
-      aborted: res.result.status === "ABORTED",
-    } satisfies ShowdownResultMessage);
+    const winner = sim.winner;
+    const score = sim.score;
+    this.broadcast(ADServer.over, { score, winner } satisfies ADOver);
     this.note(
-      `showdown result: ${this.nameOf(res.payerId)} ${fmtTap(res.payerTap)} vs ${this.nameOf(res.ownerId)} ${fmtTap(res.ownerTap)} → ${res.result.outcome}${res.result.status === "ABORTED" ? " (aborted)" : ""}`,
+      `duel result: ${this.nameOf(payer!.playerId)} ${score[0]} — ${score[1]} ${this.nameOf(owner!.playerId)} → ${winner === 0 ? "payer" : "owner"} wins`,
     );
-    const sub = reduce(game, { type: "SUBMIT_MINIGAME_RESULT", result: res.result });
+
+    const result: MinigameResult = {
+      minigameId: game.pendingMinigame.minigameId,
+      status: "COMPLETED",
+      outcome: winner === 0 ? "P0_WIN" : "P1_WIN",
+      ranking: winner === 0 ? [payer!.playerId, owner!.playerId] : [owner!.playerId, payer!.playerId],
+      metrics: { p0: score[0], p1: score[1] },
+    };
+    const sub = reduce(game, { type: "SUBMIT_MINIGAME_RESULT", result });
     for (const e of sub.events) this.note(`  · ${this.describe(e)}`);
     this.game = sub.state;
     this.broadcastState();
@@ -902,9 +926,3 @@ function cleanName(raw: unknown): string {
   return raw.replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_LEN);
 }
 
-// a tap in words, for the log
-function fmtTap(t: ReflexInput): string {
-  if (t.falseStart) return "jumped early";
-  if (t.reactionMs === null) return "no tap";
-  return `${Math.round(t.reactionMs)}ms`;
-}

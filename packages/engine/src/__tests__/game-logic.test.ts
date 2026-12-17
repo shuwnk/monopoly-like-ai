@@ -76,7 +76,7 @@ function rentState(): GameState {
   s = withPlayer(s, 0, { position: 3 });
   s = { ...s, ownership: { 3: p1 }, lastRoll: [2, 1] };
   const request = {
-    minigameId: asMinigameId("reflex-tap-duel"),
+    minigameId: asMinigameId("rent-duel"),
     participants: [
       { playerId: p0, isAI: false },
       { playerId: p1, isAI: false },
@@ -88,7 +88,7 @@ function rentState(): GameState {
 }
 
 function result(status: MinigameResult["status"], outcome: MinigameResult["outcome"], ranking: PlayerId[]): MinigameResult {
-  return { minigameId: asMinigameId("reflex-tap-duel"), status, outcome, ranking };
+  return { minigameId: asMinigameId("rent-duel"), status, outcome, ranking };
 }
 
 describe("rent settlement", () => {
@@ -263,7 +263,7 @@ describe("building houses (build on landing)", () => {
     s = withPlayer(s, 0, { position: 3 });
     s = { ...s, ownership: { 3: p1, 5: p1, 6: p1 }, buildings: { 3: 4 }, phase: "RENT_SHOWDOWN",
       pendingMinigame: {
-        minigameId: asMinigameId("reflex-tap-duel"),
+        minigameId: asMinigameId("rent-duel"),
         participants: [{ playerId: p0, isAI: false }, { playerId: p1, isAI: false }],
         context: { reason: "RENT_SHOWDOWN" as const, stakeData: { baseRent: 100, propertyId: 3 } },
         config: {},
@@ -278,7 +278,7 @@ describe("building houses (build on landing)", () => {
     s = withPlayer(s, 0, { position: 3, money: 40 });
     s = { ...s, ownership: { 3: p1, 5: p0 }, buildings: { 5: 2 } }; // p0 owns+built sq 5
     s = { ...s, phase: "RENT_SHOWDOWN", pendingMinigame: {
-      minigameId: asMinigameId("reflex-tap-duel"),
+      minigameId: asMinigameId("rent-duel"),
       participants: [{ playerId: p0, isAI: false }, { playerId: p1, isAI: false }],
       context: { reason: "RENT_SHOWDOWN" as const, stakeData: { baseRent: 100, propertyId: 3 } },
       config: {},
@@ -334,7 +334,7 @@ describe("Copa (World Cup) rent boost", () => {
       ...r,
       activePlayerIndex: 1,
       pendingMinigame: {
-        minigameId: asMinigameId("reflex-tap-duel"),
+        minigameId: asMinigameId("rent-duel"),
         participants: [
           { playerId: p1, isAI: false },
           { playerId: p0, isAI: false },
@@ -646,7 +646,7 @@ describe("forfeit during a minigame (crash regression)", () => {
       lastRoll: [2, 1], // not doubles → the payer's turn ends after the duel resolves
       players: base.players.map((p, i) => (i === 0 ? { ...p, position: 3 } : p)),
       pendingMinigame: {
-        minigameId: asMinigameId("reflex-tap-duel"),
+        minigameId: asMinigameId("rent-duel"),
         participants: [
           { playerId: p0, isAI: false },
           { playerId: p1, isAI: false },

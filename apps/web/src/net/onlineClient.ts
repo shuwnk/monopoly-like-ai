@@ -1,6 +1,8 @@
 import { Client, type Room } from "colyseus.js";
 import type { GameState } from "@party-monopoly/engine";
 import {
+  ADClient,
+  ADServer,
   C2S,
   FDClient,
   FDServer,
@@ -15,10 +17,11 @@ import {
   type PlayerId,
   type PlayerIdentity,
   type PlayerLook,
-  type ShowdownResultMessage,
-  type ShowdownStartMessage,
+  type ADInput,
+  type ADOver,
+  type ADSnapshot,
+  type ADStart,
   type StateMessage,
-  type TapMessage,
 } from "@party-monopoly/types";
 
 // point the client at a hosted server for online play, e.g.
@@ -32,9 +35,10 @@ const TOKEN_KEY = "pm-reconnect";
 export interface OnlineHandlers {
   onState: (state: GameState, you: PlayerId, endsAt?: number, looks?: Readonly<Record<string, PlayerLook>>) => void;
   onLobby: (lobby: LobbyMessage) => void;
-  onShowdownStart: (msg: ShowdownStartMessage) => void;
-  onShowdownGo: () => void;
-  onShowdownResult: (result: ShowdownResultMessage) => void;
+  // rent duel (server-simulated coin grab)
+  onDuelStart: (msg: ADStart) => void;
+  onDuelSnap: (snap: ADSnapshot) => void;
+  onDuelOver: (over: ADOver) => void;
   // party round (inline Floor Drop): start = your fighter + roster, snap = 20Hz world, over = places
   onPartyStart: (msg: FDStart) => void;
   onPartySnap: (snap: FDSnapshot) => void;
@@ -133,8 +137,8 @@ export class OnlineClient {
     this.room?.send(C2S.action, { action } satisfies ActionMessage);
   }
 
-  sendTap(reactionMs: number | null, falseStart: boolean): void {
-    this.room?.send(C2S.tap, { reactionMs, falseStart } satisfies TapMessage);
+  sendDuelInput(dx: number, dy: number): void {
+    this.room?.send(ADClient.input, { dx, dy } satisfies ADInput);
   }
 
   sendPartyInput(dx: number, dy: number): void {
@@ -152,9 +156,9 @@ export class OnlineClient {
     const room = this.room!;
     room.onMessage(S2C.state, (m: StateMessage<GameState>) => h.onState(m.state, m.you, m.endsAt, m.looks));
     room.onMessage(S2C.lobby, (m: LobbyMessage) => h.onLobby(m));
-    room.onMessage(S2C.showdownStart, (m: ShowdownStartMessage) => h.onShowdownStart(m));
-    room.onMessage(S2C.showdownGo, () => h.onShowdownGo());
-    room.onMessage(S2C.showdownResult, (m: ShowdownResultMessage) => h.onShowdownResult(m));
+    room.onMessage(ADServer.start, (m: ADStart) => h.onDuelStart(m));
+    room.onMessage(ADServer.snap, (m: ADSnapshot) => h.onDuelSnap(m));
+    room.onMessage(ADServer.over, (m: ADOver) => h.onDuelOver(m));
     room.onMessage(FDServer.start, (m: FDStart) => h.onPartyStart(m));
     room.onMessage(FDServer.snap, (m: FDSnapshot) => h.onPartySnap(m));
     room.onMessage(FDServer.over, (m: FDOver) => h.onPartyOver(m));
